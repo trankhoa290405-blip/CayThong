@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christmas Particle Galaxy</title>
+<style>
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#02040a}
+  body{cursor:grab} body:active{cursor:grabbing}
+  canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* -----------------------------------------------------------
+   Christmas Particle Galaxy
+   Unified RGB particle field: starfield -> tree -> particle lettering
+------------------------------------------------------------ */
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02040a);
+
+const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.1, 180);
+camera.position.set(0, 0, 19);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  alpha: false,
+  powerPreference: 'high-performance'
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const put3 = (array, i, x, y, z) => {
+  const k = i * 3;
+  array[k] = x; array[k + 1] = y; array[k + 2] = z;
+};
+const putColor = (array, i, color) => {
+  const k = i * 3;
+  array[k] = color.r; array[k + 1] = color.g; array[k + 2] = color.b;
+};
+
+function particleMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    vertexColors: true,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute float size;
+      varying vec3 vColor;
+      void main() {
+        vColor = color;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = size * (230.0 / max(1.0, -mv.z));
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      void main() {
+        vec2 p = gl_PointCoord - vec2(0.5);
+        float d = length(p);
+        if (d > 0.5) discard;
+        float core = 1.0 - smoothstep(0.015, 0.095, d);
+        float halo = exp(-d * 13.0);
+        float alpha = core * 0.48 + halo * 0.13;
+        vec3 rgb = vColor * (0.72 + core * 0.38 + halo * 0.16);
+        gl_FragColor = vec4(rgb, alpha);
+      }
+    `
+  });
+}
+
+function makeParticleSystem(positions, colors, sizes) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+  const material = particleMaterial();
+  const points = new THREE.Points(geometry, material);
+  points.frustumCulled = false;
+  return { geometry, material, points };
+}
+
+/* One unified particle pool.
+   The same particles begin as a full-screen RGB starfield. A subset is
+   recruited from that field to form the tree and lettering; the rest keep
+   drifting in the surrounding space. */
+const COUNT = 15100;
+const SUBJECT_COUNT = 8300;
+const skyTarget = new Float32Array(COUNT * 3);
+const treeTarget = new Float32Array(COUNT * 3);
+const textTarget = new Float32Array(COUNT * 3);
+const skyColor = new Float32Array(COUNT * 3);
+const treeColor = new Float32Array(COUNT * 3);
+const textColor = new Float32Array(COUNT * 3);
+const livePositions = new Float32Array(COUNT * 3);
+const liveColors = new Float32Array(COUNT * 3);
+const liveSizes = new Float32Array(COUNT);
+const particlePhase = new Float32Array(COUNT);
+const particleDelay = new Float32Array(COUNT);
+const particleDrift = new Float32Array(COUNT * 3);
+
+const openingPalette = [
+  0xffffff, 0xeaf4ff, 0xc7e5ff, 0x9fd5ff,
+  0xffedcf, 0xb8ffe0, 0xe1caff, 0xffc6d5,
+  0x9bbcff, 0xffdca6
+];
+
+// Stars occupy a true 3D spherical volume, not a flat rectangle.
+// This lets the viewer rotate into fresh stars in every direction.
+for (let i = 0; i < COUNT; i++) {
+  const azimuth = rand(0, Math.PI * 2);
+  const cosPolar = rand(-1, 1);
+  const sinPolar = Math.sqrt(1 - cosPolar * cosPolar);
+  const radius = rand(25, 52);
+  const x = radius * sinPolar * Math.cos(azimuth);
+  const y = radius * cosPolar;
+  const z = radius * sinPolar * Math.sin(azimuth);
+
+  put3(skyTarget, i, x, y, z);
+  put3(treeTarget, i, x, y, z);
+  put3(textTarget, i, x, y, z);
+
+  // Mostly cool white/ice-blue stars, with restrained RGB accents.
+  const roll = Math.random();
+  let hex;
+  if (roll < 0.48) hex = 0xffffff;
+  else if (roll < 0.72) hex = 0xdcecff;
+  else if (roll < 0.84) hex = 0x9fcaff;
+  else if (roll < 0.90) hex = 0xffe5b8;
+  else if (roll < 0.94) hex = 0xb5f1df;
+  else if (roll < 0.97) hex = 0xd6c6ff;
+  else hex = 0xffc4d4;
+
+  const c = new THREE.Color(hex).multiplyScalar(rand(0.52, 1.0));
+  putColor(skyColor, i, c);
+  putColor(treeColor, i, c);
+  putColor(textColor, i, c);
+
+  // Most stars are tiny; a small minority are naturally brighter/larger.
+  const sizeRoll = Math.random();
+  liveSizes[i] = sizeRoll < 0.012 ? rand(2.2, 3.0)
+    : sizeRoll < 0.12 ? rand(1.45, 2.0)
+    : rand(0.72, 1.35);
+
+  particlePhase[i] = rand(0, Math.PI * 2);
+  particleDelay[i] = rand(0, 0.20);
+  put3(particleDrift, i, rand(-0.22, 0.22), rand(-0.18, 0.18), rand(-0.12, 0.12));
+}
+
+/* Tree layout: allocate non-overlapping ranges so gifts, garland,
+   ornaments and topper cannot overwrite one another. */
+const FOLIAGE_START = 0, FOLIAGE_COUNT = 5700;
+const GARLAND_START = 5700, GARLAND_COUNT = 700;
+const ORNAMENT_START = 6400, ORNAMENT_COUNT = 500;
+const GIFT1_START = 6900, GIFT2_START = 7300, GIFT3_START = 7700;
+const TOPPER_START = 8100, TOPPER_COUNT = 200;
+
+// Layered, branch-like foliage: narrow at top, broad at bottom.
+for (let i = 0; i < FOLIAGE_COUNT; i++) {
+  const tier = Math.floor(rand(0, 9));
+  const t = tier / 8;                 // 0 top -> 1 bottom
+  const yCenter = 4.45 - t * 8.9;
+  const tierRadius = 0.18 + t * 3.0;
+  const branchAngle = rand(0, Math.PI * 2);
+  const branchLength = tierRadius * rand(0.62, 1.02);
+  const u = Math.pow(Math.random(), 0.72);
+  const angle = branchAngle + rand(-0.18, 0.18) + u * rand(-0.16, 0.16);
+  const radial = u * branchLength;
+
+  let x = Math.cos(angle) * radial;
+  let z = Math.sin(angle) * radial;
+  let y = yCenter - Math.pow(u, 1.7) * rand(0.12, 0.48) + rand(-0.12, 0.12);
+
+  // Short sprays create visible branch texture rather than a solid cone.
+  if (i % 3 === 0) {
+    const spray = rand(0.04, 0.24);
+    x += Math.cos(angle + rand(-0.5, 0.5)) * spray;
+    z += Math.sin(angle + rand(-0.5, 0.5)) * spray;
+    y -= spray * rand(0.2, 0.7);
+  }
+
+  put3(treeTarget, i, x, y, z);
+  const green = new THREE.Color().setHSL(rand(0.285, 0.37), rand(0.52, 0.72), rand(0.34, 0.48));
+  green.multiplyScalar(rand(0.72, 0.92));
+  putColor(treeColor, i, green);
+}
+
+// Soft spiral garland wrapping around the tree.
+for (let j = 0; j < GARLAND_COUNT; j++) {
+  const i = GARLAND_START + j;
+  const t = j / (GARLAND_COUNT - 1);
+  const y = 4.48 - t * 8.85;
+  const radius = 0.20 + t * 2.92;
+  const a = t * Math.PI * 17 + rand(-0.035, 0.035);
+  const r = radius * rand(0.96, 1.03);
+  put3(treeTarget, i, Math.cos(a) * r, y + rand(-0.035, 0.035), Math.sin(a) * r);
+  const garland = new THREE.Color().setHSL(rand(0.30, 0.40), 0.55, rand(0.48, 0.62));
+  putColor(treeColor, i, garland);
+}
+
+// Small colored lights spread across the branches.
+const ornamentPalette = [0xd95b69, 0x68b9e8, 0xe5c878, 0x82c99a, 0xd8e3f0];
+for (let j = 0; j < ORNAMENT_COUNT; j++) {
+  const i = ORNAMENT_START + j;
+  const t = rand(0.05, 0.96);
+  const a = rand(0, Math.PI * 2);
+  const r = (0.18 + t * 2.9) * rand(0.72, 1.0);
+  put3(treeTarget, i, Math.cos(a) * r, 4.42 - t * 8.75, Math.sin(a) * r);
+  const c = new THREE.Color(ornamentPalette[Math.floor(Math.random() * ornamentPalette.length)]);
+  c.multiplyScalar(rand(0.72, 0.95));
+  putColor(treeColor, i, c);
+}
+
+// 3D gift boxes made entirely from RGB particles (no solid meshes).
+// Particles occupy all six faces and the volume edges, so each present
+// has visible depth when the camera orbits around the tree.
+function createGift(start, cx, cy, cz, w, h, d, hex) {
+  const base = new THREE.Color(hex);
+  const ribbon = new THREE.Color(0xf0d58d);
+  const points = [];
+  const add = (x, y, z, color = base) => points.push({ x, y, z, color: color.clone() });
+
+  // Six box faces: a volumetric surface lattice, not a flat front panel.
+  const nx = 9, ny = 8, nz = 7;
+  for (let ix = 0; ix <= nx; ix++) {
+    for (let iy = 0; iy <= ny; iy++) {
+      const x = cx - w / 2 + w * ix / nx;
+      const y = cy - h / 2 + h * iy / ny;
+      add(x, y, cz - d / 2, base.clone().multiplyScalar(rand(0.72, 0.98)));
+      add(x, y, cz + d / 2, base.clone().multiplyScalar(rand(0.78, 1.0)));
+    }
+  }
+  for (let iy = 0; iy <= ny; iy++) {
+    for (let iz = 0; iz <= nz; iz++) {
+      const y = cy - h / 2 + h * iy / ny;
+      const z = cz - d / 2 + d * iz / nz;
+      add(cx - w / 2, y, z, base.clone().multiplyScalar(0.66));
+      add(cx + w / 2, y, z, base.clone().multiplyScalar(0.88));
+    }
+  }
+  for (let ix = 0; ix <= nx; ix++) {
+    for (let iz = 0; iz <= nz; iz++) {
+      const x = cx - w / 2 + w * ix / nx;
+      const z = cz - d / 2 + d * iz / nz;
+      add(x, cy + h / 2, z, base.clone().multiplyScalar(1.05));
+      add(x, cy - h / 2, z, base.clone().multiplyScalar(0.58));
+    }
+  }
+
+  // Gold ribbon wraps around all sides and crosses the top.
+  const band = w * 0.13;
+  for (let q = 0; q <= 42; q++) {
+    const t = q / 42;
+    const x = cx - w / 2 + w * t;
+    const z = cz - d / 2 + d * t;
+    add(x, cy, cz + d / 2 + 0.012, ribbon);
+    add(x, cy, cz - d / 2 - 0.012, ribbon);
+    add(cx + w / 2 + 0.012, cy - h / 2 + h * t, cz, ribbon);
+    add(cx - w / 2 - 0.012, cy - h / 2 + h * t, cz, ribbon);
+    add(x, cy + h / 2 + 0.014, cz, ribbon);
+    add(cx, cy + h / 2 + 0.014, cz - d / 2 + d * t, ribbon);
+    add(cx - band / 2 + band * t, cy - h / 2 - 0.012, cz + d / 2 + 0.012, ribbon);
+  }
+
+  // Raised bow: two 3D elliptical loops with depth and a central knot.
+  for (const side of [-1, 1]) {
+    for (let q = 0; q < 72; q++) {
+      const a = q / 72 * Math.PI * 2;
+      const lx = Math.cos(a) * w * 0.19;
+      const ly = Math.sin(a) * h * 0.105;
+      const lz = Math.sin(a * 2) * d * 0.085;
+      add(cx + side * w * 0.15 + lx, cy + h * 0.61 + ly, cz + lz, ribbon);
+    }
+  }
+  for (let q = 0; q < 36; q++) {
+    const a = q / 36 * Math.PI * 2;
+    const r = w * 0.065;
+    add(cx + Math.cos(a) * r, cy + h * 0.60 + Math.sin(a) * r,
+        cz + Math.sin(a * 2) * d * 0.035, ribbon);
+  }
+
+  // Fit the detailed point cloud into the existing 400-particle allocation.
+  // Evenly sample the full 3D design so front, sides, top and bow survive.
+  const max = 400;
+  for (let j = 0; j < max; j++) {
+    const p = points[Math.floor(j * points.length / max)];
+    const i = start + j;
+    put3(treeTarget, i, p.x, p.y, p.z);
+    putColor(treeColor, i, p.color);
+    liveSizes[i] = rand(1.25, 2.05);
+  }
+}
+createGift(GIFT1_START, -1.35, -4.75, 0.42, 0.82, 0.70, 0.62, 0xa94a58);
+createGift(GIFT2_START, 0.00, -4.88, 0.68, 0.88, 0.82, 0.68, 0x416da7);
+createGift(GIFT3_START, 1.35, -4.76, 0.36, 0.84, 0.70, 0.62, 0xa77a38);
+
+// Star topper: compact center and eight restrained rays.
+for (let j = 0; j < TOPPER_COUNT; j++) {
+  const i = TOPPER_START + j;
+  let x, y, z;
+  if (j < 100) {
+    const a = rand(0, Math.PI * 2), r = rand(0, 0.28);
+    x = Math.cos(a) * r;
+    y = 4.95 + Math.sin(a) * r;
+    z = rand(-0.08, 0.08);
+  } else {
+    const ray = (j - 100) % 8;
+    const q = Math.floor((j - 100) / 8);
+    const a = ray * Math.PI / 4;
+    const r = 0.06 + q / 12 * 0.48;
+    x = Math.cos(a) * r;
+    y = 4.95 + Math.sin(a) * r;
+    z = 0;
+  }
+  put3(treeTarget, i, x, y, z);
+  const gold = new THREE.Color(0xe8d49b).multiplyScalar(rand(0.68, 0.88));
+  putColor(treeColor, i, gold);
+  liveSizes[i] = rand(1.5, 2.5);
+}
+
+// Fill remaining tree target particles with fine green branch sparkle, away from gifts.
+for (let i = TOPPER_START + TOPPER_COUNT; i < SUBJECT_COUNT; i++) {
+  const t = rand(0.08, 0.94);
+  const a = rand(0, Math.PI * 2);
+  const r = (0.18 + t * 2.9) * rand(0.55, 1.0);
+  put3(treeTarget, i, Math.cos(a) * r, 4.4 - t * 8.7, Math.sin(a) * r);
+  const c = new THREE.Color().setHSL(rand(0.29, 0.37), 0.55, rand(0.34, 0.46));
+  putColor(treeColor, i, c);
+}
+
+// Build a clean two-line particle text target from actual glyph pixels.
+const textCanvas = document.createElement('canvas');
+textCanvas.width = 2000;
+textCanvas.height = 620;
+const ctx = textCanvas.getContext('2d');
+ctx.fillStyle = '#000';
+ctx.fillRect(0, 0, textCanvas.width, textCanvas.height);
+ctx.fillStyle = '#fff';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.font = '900 220px Arial, sans-serif';
+ctx.fillText('ĐỤ MÁ', 1000, 175);
+ctx.font = '900 170px Arial, sans-serif';
+ctx.fillText('Mày Tùng', 1000, 440);
+
+const pixels = ctx.getImageData(0, 0, textCanvas.width, textCanvas.height).data;
+const glyphs = [];
+for (let y = 0; y < textCanvas.height; y += 3) {
+  for (let x = 0; x < textCanvas.width; x += 3) {
+    if (pixels[(y * textCanvas.width + x) * 4] > 180) glyphs.push([x, y]);
+  }
+}
+for (let i = 0; i < SUBJECT_COUNT; i++) {
+  const p = glyphs[Math.floor(i * glyphs.length / SUBJECT_COUNT)];
+  const x = (p[0] - 1000) / 165;
+  const y = (310 - p[1]) / 165;
+  put3(textTarget, i, x + rand(-0.006, 0.006), y + rand(-0.006, 0.006), rand(-0.12, 0.12));
+  const red = new THREE.Color().setHSL(rand(0.985, 1.0), rand(0.62, 0.78), rand(0.40, 0.54));
+  putColor(textColor, i, red);
+}
+
+livePositions.set(skyTarget);
+liveColors.set(skyColor);
+const foreground = makeParticleSystem(livePositions, liveColors, liveSizes);
+scene.add(foreground.points);
+
+/* Morph animation */
+let stage = 0;          // 0 star cloud, 1 Christmas tree, 2 Merry Christmas
+let stageBlend = 0;
+let yaw = 0, pitch = 0;
+let dragging = false, lastX = 0, lastY = 0;
+let lastWheelTime = 0;
+let cameraTargetZ = 19;
+let orbitRadius = 19;
+
+function setStageFromWheel(deltaY) {
+  const now = performance.now();
+  if (now - lastWheelTime < 520) return;
+  lastWheelTime = now;
+
+  if (deltaY < 0) { // scroll up / zoom in
+    if (stage === 0) {
+      // Initial starfield -> Christmas tree.
+      stage = 1;
+      cameraTargetZ = 14.2;
+    } else if (stage === 1) {
+      // Zoom in again while viewing the tree -> return to the original starfield.
+      stage = 0;
+      cameraTargetZ = 19;
+    } else if (stage === 2) {
+      // From the particle greeting, zoom in to revisit the tree.
+      stage = 1;
+      cameraTargetZ = 14.2;
+    }
+  } else { // scroll down / zoom out
+    if (stage === 1) {
+      // Zoom out from the tree -> particle MERRY CHRISTMAS lettering.
+      stage = 2;
+      cameraTargetZ = 19.5;
+    }
+  }
+}
+
+function updateForeground(time) {
+  stageBlend += (stage - stageBlend) * 0.035;
+
+  for (let i = 0; i < COUNT; i++) {
+    const k = i * 3;
+    let x, y, z, r, g, b;
+
+    if (i < SUBJECT_COUNT) {
+      // Individual delays make the formation feel like particles travelling
+      // in from the surrounding starfield rather than a single rigid morph.
+      const delay = particleDelay[i];
+      const treeMix = smooth(0.08 + delay, 0.92 + delay, stageBlend);
+      const textMix = smooth(1.08 + delay, 1.92 + delay, stageBlend);
+
+      let fromX, fromY, fromZ, toX, toY, toZ;
+      let fromR, fromG, fromB, toR, toG, toB;
+      let mix;
+
+      if (stageBlend < 1.0) {
+        fromX = skyTarget[k]; fromY = skyTarget[k + 1]; fromZ = skyTarget[k + 2];
+        toX = treeTarget[k]; toY = treeTarget[k + 1]; toZ = treeTarget[k + 2];
+        fromR = skyColor[k]; fromG = skyColor[k + 1]; fromB = skyColor[k + 2];
+        toR = treeColor[k]; toG = treeColor[k + 1]; toB = treeColor[k + 2];
+        mix = treeMix;
+      } else {
+        fromX = treeTarget[k]; fromY = treeTarget[k + 1]; fromZ = treeTarget[k + 2];
+        toX = textTarget[k]; toY = textTarget[k + 1]; toZ = textTarget[k + 2];
+        fromR = treeColor[k]; fromG = treeColor[k + 1]; fromB = treeColor[k + 2];
+        toR = textColor[k]; toG = textColor[k + 1]; toB = textColor[k + 2];
+        mix = textMix;
+      }
+
+      // A subtle, unique arc per particle gives the impression of particles
+      // streaming through space while keeping trajectories controlled.
+      const arc = Math.sin(mix * Math.PI) * (0.20 + (i % 9) * 0.035);
+      const dx = particleDrift[k], dy = particleDrift[k + 1], dz = particleDrift[k + 2];
+      x = fromX + (toX - fromX) * mix + dx * arc * 2.0;
+      y = fromY + (toY - fromY) * mix + dy * arc * 2.0 + arc;
+      z = fromZ + (toZ - fromZ) * mix + dz * arc * 2.0;
+      r = fromR + (toR - fromR) * mix;
+      g = fromG + (toG - fromG) * mix;
+      b = fromB + (toB - fromB) * mix;
+    } else {
+      // Non-recruited stars remain part of the same field and drift gently.
+      const drift = 0.10;
+      x = skyTarget[k] + Math.sin(time * 0.00018 + particlePhase[i]) * drift;
+      y = skyTarget[k + 1] + Math.cos(time * 0.00015 + particlePhase[i] * 1.7) * drift;
+      z = skyTarget[k + 2] + Math.sin(time * 0.00012 + particlePhase[i] * 0.7) * 0.08;
+      r = skyColor[k]; g = skyColor[k + 1]; b = skyColor[k + 2];
+    }
+
+    const shimmer = 0.84 + 0.16 * (0.5 + 0.5 * Math.sin(time * 0.00075 + particlePhase[i]));
+    livePositions[k] = x; livePositions[k + 1] = y; livePositions[k + 2] = z;
+    liveColors[k] = r * shimmer;
+    liveColors[k + 1] = g * shimmer;
+    liveColors[k + 2] = b * shimmer;
+  }
+  foreground.geometry.attributes.position.needsUpdate = true;
+  foreground.geometry.attributes.color.needsUpdate = true;
+}
+
+function animate(time) {
+  requestAnimationFrame(animate);
+  const t = time || 0;
+  updateForeground(t);
+
+  orbitRadius += (cameraTargetZ - orbitRadius) * 0.055;
+  const cp = Math.cos(pitch);
+  camera.position.set(
+    Math.sin(yaw) * cp * orbitRadius,
+    Math.sin(pitch) * orbitRadius,
+    Math.cos(yaw) * cp * orbitRadius
+  );
+  camera.lookAt(0, 0, 0);
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+
+// Scroll up: starfield -> tree -> original starfield (another zoom-in from the tree).
+// Scroll down from the tree: particle MERRY CHRISTMAS lettering.
+renderer.domElement.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  setStageFromWheel(event.deltaY);
+}, { passive: false });
+
+// Drag to orbit the entire 3D star universe.
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  dragging = true;
+  lastX = event.clientX;
+  lastY = event.clientY;
+  renderer.domElement.setPointerCapture(event.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', (event) => {
+  if (!dragging) return;
+  yaw += (event.clientX - lastX) * 0.0035;
+  pitch = clamp(pitch + (event.clientY - lastY) * 0.0025, -1.35, 1.35);
+  lastX = event.clientX;
+  lastY = event.clientY;
+});
+renderer.domElement.addEventListener('pointerup', () => dragging = false);
+renderer.domElement.addEventListener('pointercancel', () => dragging = false);
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  // Keep the unified starfield's initial spread proportional to the viewport.
+});
+
+</script>
+</body>
+</html>
